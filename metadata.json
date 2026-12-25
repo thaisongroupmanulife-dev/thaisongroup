@@ -1,0 +1,6 @@
+{
+  "name": "Thái Sơn Group – PSM+ Business Plan 2027",
+  "description": "Ứng dụng quản lý kế hoạch kinh doanh 2027 dành cho Vùng Thái Sơn, giữ nguyên 100% cấu trúc HTML gốc.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
