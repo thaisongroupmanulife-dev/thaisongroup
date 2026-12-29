@@ -4,17 +4,55 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { attachAntiInspect, attachNestedIframeGuards } from './lib/antiInspect';
 
-const SOURCE_HTML_URL = '/assets/aistudio/Thai_Son_Group_Business_Plan_2027_0595f231.html';
-const ENHANCE_SCRIPT_URL = '/assets/aistudio/ts-enhancements.js?v=6';
+const SOURCE_HTML_URL = '/assets/aistudio/Thai_Son_Group_Business_Plan_2027_d9d5b9c4.html';
 
 export default function App() {
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const frameCleanupRef = useRef<(() => void) | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const lastWarnAtRef = useRef<number>(0);
+
   const [loaded, setLoaded] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [shieldToast, setShieldToast] = useState(false);
+
+  const triggerShieldToast = useCallback(() => {
+    const now = Date.now();
+    if (now - lastWarnAtRef.current < 800) return;
+    lastWarnAtRef.current = now;
+    setShieldToast(true);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setShieldToast(false);
+      toastTimerRef.current = null;
+    }, 2200);
+  }, []);
+
+  useEffect(() => {
+    const detachOuter = attachAntiInspect(window, triggerShieldToast);
+    return () => {
+      detachOuter();
+      if (frameCleanupRef.current) {
+        frameCleanupRef.current();
+        frameCleanupRef.current = null;
+      }
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, [triggerShieldToast]);
 
   const handleLoad = useCallback(() => {
     setLoaded(true);
+
+    if (frameCleanupRef.current) {
+      frameCleanupRef.current();
+      frameCleanupRef.current = null;
+    }
 
     try {
       const win = iframeRef.current?.contentWindow;
@@ -23,18 +61,17 @@ export default function App() {
         (win as Window & { alert: (msg?: unknown) => void }).alert = (msg?: unknown) => {
           setNotice(String(msg ?? ''));
         };
-      }
-      // Attach runtime enhancement script without modifying the original HTML file
-      if (doc && !doc.getElementById('ts-enhancements-script')) {
-        const script = doc.createElement('script');
-        script.id = 'ts-enhancements-script';
-        script.src = ENHANCE_SCRIPT_URL;
-        doc.body.appendChild(script);
+        const detachFrame = attachAntiInspect(win, triggerShieldToast);
+        const detachNested = doc ? attachNestedIframeGuards(doc, triggerShieldToast) : () => {};
+        frameCleanupRef.current = () => {
+          detachFrame();
+          detachNested();
+        };
       }
     } catch {
       // Ignore if browser blocks access
     }
-  }, []);
+  }, [triggerShieldToast]);
 
   useEffect(() => {
     if (!notice) return;
@@ -48,11 +85,12 @@ export default function App() {
   }, [notice]);
 
   return (
-    <main className="relative h-full w-full overflow-hidden bg-[#04301f]">
+    <main className="relative h-full w-full overflow-hidden bg-[#04301f] select-none">
       <iframe
         ref={iframeRef}
         src={SOURCE_HTML_URL}
         title="Thái Sơn Group – PSM+ Business Plan 2027"
+        referrerPolicy="no-referrer"
         onLoad={handleLoad}
         className={`fixed inset-0 block h-full w-full border-0 bg-[#04301f] transition-opacity duration-200 ${
           loaded ? 'opacity-100' : 'opacity-0'
@@ -68,6 +106,16 @@ export default function App() {
           <p className="text-sm font-medium tracking-wide">
             Đang tải Vùng Thái Sơn – Business Plan 2027...
           </p>
+        </div>
+      )}
+
+      {shieldToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed top-4 right-4 z-[60] rounded-lg border border-[#e0b255]/70 bg-[#063b27]/95 px-4 py-2.5 text-xs font-medium text-[#f0d69a] shadow-xl backdrop-blur-sm"
+        >
+          Nội dung được bảo vệ — không hỗ trợ xem hoặc lưu mã nguồn.
         </div>
       )}
 
