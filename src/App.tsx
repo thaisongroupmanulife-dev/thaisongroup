@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CloudSyncWidget } from './components/CloudSyncWidget';
 import { attachAntiInspect, attachNestedIframeGuards } from './lib/antiInspect';
-import { cloudSync } from './lib/cloudSync';
+import { sheetSync } from './lib/sheetSync';
 
 const SOURCE_HTML_URL = '/assets/aistudio/Thai_Son_Group_Business_Plan_2027_d9d5b9c4.html';
 
@@ -65,7 +65,7 @@ export default function App() {
     const detachOuter = attachAntiInspect(window, triggerShieldToast);
     return () => {
       detachOuter();
-      cloudSync.detachHooks();
+      sheetSync.detachHooks();
       if (frameCleanupRef.current) {
         frameCleanupRef.current();
         frameCleanupRef.current = null;
@@ -91,13 +91,13 @@ export default function App() {
         (win as Window & { alert: (msg?: unknown) => void }).alert = (msg?: unknown) => {
           setNotice(String(msg ?? ''));
         };
-        // Transparently sync localStorage (ts.*) and IndexedDB (tsdb/s) without modifying the HTML file
-        cloudSync.attachIframeHooks(win);
+        // Transparently sync localStorage (ts.*) and IndexedDB (tsdb/s) directly to Google Sheet without modifying the HTML file
+        sheetSync.attachIframeHooks(win);
 
         const detachFrame = attachAntiInspect(win, triggerShieldToast);
         const detachNested = doc ? attachNestedIframeGuards(doc, triggerShieldToast) : () => {};
         frameCleanupRef.current = () => {
-          cloudSync.detachHooks();
+          sheetSync.detachHooks();
           detachFrame();
           detachNested();
         };
