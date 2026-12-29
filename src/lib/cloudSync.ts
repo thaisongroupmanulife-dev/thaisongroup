@@ -111,6 +111,32 @@ export function isSyncedKvKey(key: string): boolean {
   return KV_KEY_PATTERN.test(key) && key.length <= 200;
 }
 
+const SYNC_META_KEY = '__ts_cloud_meta_v1__';
+function readLocalSyncMeta(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(SYNC_META_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalSyncMeta(key: string, hash: string | null): void {
+  try {
+    const meta = readLocalSyncMeta();
+    if (hash === null) {
+      delete meta[key];
+    } else {
+      meta[key] = hash;
+    }
+    window.localStorage.setItem(SYNC_META_KEY, JSON.stringify(meta));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function deriveRegionScope(key: string): string {
   const m = /^ts\.r\.([A-Za-z0-9_\-]+)\./.exec(key);
   return m ? m[1].slice(0, 40) : 'ALL';
@@ -481,47 +507,103 @@ export class CloudSyncEngine {
     let pushedInitial = 0;
 
     try {
-      // 1. Pull everything currently in Firestore (records hashes in lastKvHash / lastUploadHash)
-      const pullRes = await this.pullAllFromCloud();
-      kvApplied = pullRes.kvApplied;
-      uploadsApplied = pullRes.uploadsApplied;
+      // 1. Capture pre-auth dirty keys first and compute local hashes before pulling cloud
+      const preDirtyKv = new Map(this.preAuthDirtyKv);
+      this.preAuthDirtyKv.clear();
+      const preDirtyUploads = new Map(this.preAuthDirtyUploads);
+      this.preAuthDirtyUploads.clear();
 
-      // 2. Push any edits entered locally BEFORE signing in on this session
-      for (const [k, info] of this.preAuthDirtyKv) {
-        if (info.op === 'set' && info.value !== undefined) {
-          await this.saveKvEntry(k, info.value);
+      const localSyncMeta = readLocalSyncMeta();
+      const localKvBeforePull = new Map<string, { value: string; hash: string }>();
+      for (const item of readAllLocalKvEntries()) {
+        localKvBeforePull.set(item.key, {
+          value: item.value,
+          hash: await sha256Hex(item.value),
+        });
+      }
+
+      // 2. Pull cloud entries — skip overwriting keys that were edited locally on this device
+      const kvSnap = await getDocs(
+        query(
+          collection(db, 'workspaces', WORKSPACE_ID, 'kv_entries'),
+          where('workspaceId', '==', WORKSPACE_ID),
+          limit(200)
+        )
+      ).catch((err) => handleFirestoreError(err, OperationType.LIST, `workspaces/${WORKSPACE_ID}/kv_entries`));
+
+      const cloudKvKeys = new Set<string>();
+      for (const d of kvSnap.docs) {
+        const data = d.data();
+        const key = String(data.key || '');
+        const cloudHash = String(data.contentHash || '');
+        if (!isSyncedKvKey(key) || !cloudHash) continue;
+        cloudKvKeys.add(key);
+
+        const localEntry = localKvBeforePull.get(key);
+        const lastKnownCloudHash = localSyncMeta[key];
+        const hasSyncedBefore = Boolean(lastKnownCloudHash);
+        const editedLocally =
+          hasSyncedBefore &&
+          (preDirtyKv.has(key) || (Boolean(localEntry) && localEntry!.hash !== lastKnownCloudHash));
+
+        if (editedLocally && localEntry) {
+          // Local edit on a previously-synced device wins so unsynced work is never wiped
+          await this.saveKvEntry(key, localEntry.value);
           pushedInitial++;
-        } else if (info.op === 'del' && this.isAdmin) {
+        } else if (await this.applyRemoteKvDoc(d.id, data)) {
+          kvApplied++;
+        } else {
+          this.lastKvHash.set(key, cloudHash);
+          writeLocalSyncMeta(key, cloudHash);
+        }
+      }
+
+      // Push any local-only kv keys that don't exist in cloud yet
+      for (const [key, entry] of localKvBeforePull) {
+        if (!cloudKvKeys.has(key)) {
+          await this.saveKvEntry(key, entry.value);
+          pushedInitial++;
+        }
+      }
+
+      // 3. Handle pre-auth deletions explicitly done by Admin on this session
+      for (const [k, info] of preDirtyKv) {
+        if (info.op === 'del' && this.isAdmin) {
           await this.deleteKvEntry(k);
         }
       }
-      this.preAuthDirtyKv.clear();
 
-      for (const [k, info] of this.preAuthDirtyUploads) {
-        if (info.op === 'put') {
-          const rec = await readLocalUploadByKey(k);
+      // 4. Sync IndexedDB uploads (File 71, File 70, Báo cáo tại thời điểm)
+      const upSnap = await getDocs(
+        query(
+          collection(db, 'workspaces', WORKSPACE_ID, 'uploads'),
+          where('workspaceId', '==', WORKSPACE_ID),
+          limit(150)
+        )
+      ).catch((err) => handleFirestoreError(err, OperationType.LIST, `workspaces/${WORKSPACE_ID}/uploads`));
+
+      const cloudUpKeys = new Set<string>();
+      for (const d of upSnap.docs) {
+        const data = d.data();
+        const idbKey = String(data.idbKey || '');
+        if (!idbKey) continue;
+        cloudUpKeys.add(idbKey);
+        if (preDirtyUploads.get(idbKey)?.op === 'put') {
+          const rec = await readLocalUploadByKey(idbKey);
           if (rec) {
-            await this.saveUploadRecord(k, rec);
+            await this.saveUploadRecord(idbKey, rec);
             pushedInitial++;
           }
-        } else if (info.op === 'del') {
-          await this.deleteUploadRecord(k);
-        }
-      }
-      this.preAuthDirtyUploads.clear();
-
-      // 3. Push any local-only keys that don't exist in cloud yet so nothing entered earlier stays trapped on one device
-      const localKv = readAllLocalKvEntries();
-      for (const item of localKv) {
-        if (!this.lastKvHash.has(item.key)) {
-          await this.saveKvEntry(item.key, item.value);
-          pushedInitial++;
+        } else if (preDirtyUploads.get(idbKey)?.op === 'del') {
+          await this.deleteUploadRecord(idbKey);
+        } else if (await this.applyRemoteUploadDoc(d.id, data)) {
+          uploadsApplied++;
         }
       }
 
       const localUploads = await readAllLocalUploads().catch(() => []);
       for (const item of localUploads) {
-        if (!this.lastUploadHash.has(item.key)) {
+        if (!cloudUpKeys.has(item.key)) {
           await this.saveUploadRecord(item.key, item.record);
           pushedInitial++;
         }
@@ -568,7 +650,8 @@ export class CloudSyncEngine {
       Storage?: typeof Storage;
       IDBObjectStore?: typeof IDBObjectStore;
     };
-    const storageProto = winTyped.Storage?.prototype;
+    const storageProto =
+      (Object.getPrototypeOf(iframeWin.localStorage) as Storage | null) || winTyped.Storage?.prototype;
     const rawSetItem = storageProto?.setItem;
     const rawRemoveItem = storageProto?.removeItem;
 
@@ -856,6 +939,7 @@ export class CloudSyncEngine {
 
       await batch.commit();
       this.lastKvHash.set(key, contentHash);
+      writeLocalSyncMeta(key, contentHash);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, entryPath);
     }
@@ -871,6 +955,7 @@ export class CloudSyncEngine {
       const snap = await getDoc(entryRef);
       if (!snap.exists()) {
         this.lastKvHash.delete(key);
+        writeLocalSyncMeta(key, null);
         return;
       }
       const oldChunks = Number(snap.data().chunkCount || 0);
@@ -881,6 +966,7 @@ export class CloudSyncEngine {
       batch.delete(entryRef);
       await batch.commit();
       this.lastKvHash.delete(key);
+      writeLocalSyncMeta(key, null);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, entryPath);
     }
@@ -1063,6 +1149,7 @@ export class CloudSyncEngine {
 
     const localPrev = window.localStorage.getItem(key);
     this.lastKvHash.set(key, contentHash);
+    writeLocalSyncMeta(key, contentHash);
     if (localPrev === fullValue) return false;
 
     this.isApplyingRemote = true;
@@ -1231,6 +1318,7 @@ export class CloudSyncEngine {
                 });
             } else if (change.type === 'removed' && isSyncedKvKey(key)) {
               this.lastKvHash.delete(key);
+              writeLocalSyncMeta(key, null);
               this.isApplyingRemote = true;
               try {
                 window.localStorage.removeItem(key);

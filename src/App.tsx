@@ -40,6 +40,27 @@ export default function App() {
     setIframeKey((k) => k + 1);
   }, []);
 
+  const shouldAutoReload = useCallback(() => {
+    try {
+      const doc = iframeRef.current?.contentDocument;
+      if (!doc) return false;
+      const homeEl = doc.getElementById('home');
+      const dlgEl = doc.getElementById('dlg');
+      if (!homeEl || homeEl.hidden) return false;
+      if (dlgEl && !dlgEl.hidden) return false;
+      const active = doc.activeElement;
+      if (
+        active &&
+        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT')
+      ) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   useEffect(() => {
     const detachOuter = attachAntiInspect(window, triggerShieldToast);
     return () => {
@@ -123,7 +144,7 @@ export default function App() {
         </div>
       )}
 
-      <CloudSyncWidget onReloadIframe={handleReloadIframe} />
+      <CloudSyncWidget onReloadIframe={handleReloadIframe} shouldAutoReload={shouldAutoReload} />
 
       {shieldToast && (
         <div

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   Cloud,
@@ -30,6 +30,7 @@ type SyncState = 'idle' | 'syncing' | 'synced' | 'error' | 'unauthorized';
 
 interface CloudSyncWidgetProps {
   onReloadIframe: () => void;
+  shouldAutoReload?: () => boolean;
 }
 
 function formatTime(ts: number | null): string {
@@ -41,7 +42,13 @@ function formatTime(ts: number | null): string {
   });
 }
 
-export function CloudSyncWidget({ onReloadIframe }: CloudSyncWidgetProps) {
+export function CloudSyncWidget({ onReloadIframe, shouldAutoReload }: CloudSyncWidgetProps) {
+  const autoReloadTimerRef = useRef<number | null>(null);
+  const shouldAutoReloadRef = useRef(shouldAutoReload);
+  const onReloadIframeRef = useRef(onReloadIframe);
+  shouldAutoReloadRef.current = shouldAutoReload;
+  onReloadIframeRef.current = onReloadIframe;
+
   const [open, setOpen] = useState(false);
   const [dismissedStartup, setDismissedStartup] = useState(false);
   const [authReady, setAuthReady] = useState(false);
@@ -92,12 +99,33 @@ export function CloudSyncWidget({ onReloadIframe }: CloudSyncWidgetProps) {
       onCounts: (c) => setCounts(c),
       onSyncedAt: (ts) => setLastSyncedAt(ts),
       onRemoteUpdate: () => {
+        if (shouldAutoReloadRef.current?.()) {
+          if (autoReloadTimerRef.current !== null) {
+            window.clearTimeout(autoReloadTimerRef.current);
+          }
+          autoReloadTimerRef.current = window.setTimeout(() => {
+            autoReloadTimerRef.current = null;
+            if (shouldAutoReloadRef.current?.()) {
+              setHasRemotePendingRefresh(false);
+              onReloadIframeRef.current();
+            } else {
+              setHasRemotePendingRefresh(true);
+            }
+          }, 350);
+          return;
+        }
         setHasRemotePendingRefresh(true);
       },
       onUnsyncedWrite: () => {
         setHasUnsyncedLocalWrite(true);
       },
     });
+    return () => {
+      if (autoReloadTimerRef.current !== null) {
+        window.clearTimeout(autoReloadTimerRef.current);
+        autoReloadTimerRef.current = null;
+      }
+    };
   }, []);
 
   useEffect(() => {
