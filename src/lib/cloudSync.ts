@@ -452,6 +452,15 @@ export class CloudSyncEngine {
       }
     };
     window.addEventListener('pagehide', flushNow);
+    window.addEventListener('online', () => {
+      if (!this.user) return;
+      flushNow();
+      void this.pullAllFromCloud().then((res) => {
+        if (res.kvApplied > 0 || res.uploadsApplied > 0) {
+          this.callbacks.onRemoteUpdate?.({ kind: 'kv', key: 'reconnect' });
+        }
+      });
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') flushNow();
     });
@@ -727,6 +736,7 @@ export class CloudSyncEngine {
         } else if (info.op === 'del' && this.isAdmin) {
           await this.deleteKvEntry(key);
         }
+        kvOps.delete(key);
       }
 
       for (const [idbKey, info] of uploadOps) {
@@ -736,12 +746,20 @@ export class CloudSyncEngine {
         } else if (info.op === 'del') {
           await this.deleteUploadRecord(idbKey);
         }
+        uploadOps.delete(idbKey);
       }
 
       this.emitCounts();
       this.callbacks.onSyncedAt?.(Date.now());
       this.emitStatus('synced');
     } catch (err) {
+      // Re-queue unsent ops so brief Wi-Fi drops never lose user edits
+      for (const [k, v] of kvOps) {
+        if (!this.pendingKvKeys.has(k)) this.pendingKvKeys.set(k, v);
+      }
+      for (const [k, v] of uploadOps) {
+        if (!this.pendingUploadKeys.has(k)) this.pendingUploadKeys.set(k, v);
+      }
       this.emitStatus('error', err instanceof Error ? err.message : 'Chưa lưu được lên đám mây.');
     } finally {
       this.flushing = false;
@@ -770,7 +788,16 @@ export class CloudSyncEngine {
 
     try {
       const existingSnap = await getDoc(entryRef);
-      const oldChunkCount = existingSnap.exists() ? Number(existingSnap.data().chunkCount || 0) : 0;
+      const existingChunkSnap = existingSnap.exists()
+        ? await getDocs(
+            query(
+              collection(db, 'workspaces', WORKSPACE_ID, 'kv_entries', entryId, 'chunks'),
+              where('workspaceId', '==', WORKSPACE_ID),
+              limit(KV_MAX_CHUNKS)
+            )
+          )
+        : null;
+      const existingChunkIds = new Set(existingChunkSnap ? existingChunkSnap.docs.map((d) => d.id) : []);
 
       const batch = writeBatch(db);
       if (existingSnap.exists()) {
@@ -798,9 +825,12 @@ export class CloudSyncEngine {
         });
       }
 
+      const keepChunkIds = new Set<string>();
       for (let i = 0; i < chunks.length; i++) {
-        const cRef = doc(db, 'workspaces', WORKSPACE_ID, 'kv_entries', entryId, 'chunks', `c_${i}`);
-        if (i < oldChunkCount) {
+        const cid = `c_${i}`;
+        keepChunkIds.add(cid);
+        const cRef = doc(db, 'workspaces', WORKSPACE_ID, 'kv_entries', entryId, 'chunks', cid);
+        if (existingChunkIds.has(cid)) {
           batch.update(cRef, {
             data: chunks[i],
             updatedByUid: this.user.uid,
@@ -818,8 +848,10 @@ export class CloudSyncEngine {
         }
       }
 
-      for (let i = chunks.length; i < oldChunkCount; i++) {
-        batch.delete(doc(db, 'workspaces', WORKSPACE_ID, 'kv_entries', entryId, 'chunks', `c_${i}`));
+      for (const oldId of existingChunkIds) {
+        if (!keepChunkIds.has(oldId)) {
+          batch.delete(doc(db, 'workspaces', WORKSPACE_ID, 'kv_entries', entryId, 'chunks', oldId));
+        }
       }
 
       await batch.commit();
@@ -880,7 +912,16 @@ export class CloudSyncEngine {
 
     try {
       const existingSnap = await getDoc(uploadRef);
-      const oldChunkCount = existingSnap.exists() ? Number(existingSnap.data().chunkCount || 0) : 0;
+      const existingChunkSnap = existingSnap.exists()
+        ? await getDocs(
+            query(
+              collection(db, 'workspaces', WORKSPACE_ID, 'uploads', uploadId, 'chunks'),
+              where('workspaceId', '==', WORKSPACE_ID),
+              limit(UPLOAD_MAX_CHUNKS)
+            )
+          )
+        : null;
+      const existingChunkIds = new Set(existingChunkSnap ? existingChunkSnap.docs.map((d) => d.id) : []);
 
       // Mark doc as pending so other devices wait until ALL chunks are committed
       if (existingSnap.exists()) {
@@ -909,14 +950,17 @@ export class CloudSyncEngine {
         });
       }
 
-      // Upload all chunk documents first (safe batches of 5)
+      // Upload all chunk documents first (safe batches of 5) using actual existence check
+      const keepChunkIds = new Set<string>();
       const CHUNKS_PER_BATCH = 5;
       for (let start = 0; start < rowChunks.length; start += CHUNKS_PER_BATCH) {
         const batch = writeBatch(db);
         const end = Math.min(rowChunks.length, start + CHUNKS_PER_BATCH);
         for (let i = start; i < end; i++) {
-          const cRef = doc(db, 'workspaces', WORKSPACE_ID, 'uploads', uploadId, 'chunks', `c_${i}`);
-          if (i < oldChunkCount) {
+          const cid = `c_${i}`;
+          keepChunkIds.add(cid);
+          const cRef = doc(db, 'workspaces', WORKSPACE_ID, 'uploads', uploadId, 'chunks', cid);
+          if (existingChunkIds.has(cid)) {
             batch.update(cRef, {
               items: rowChunks[i],
               updatedByUid: this.user.uid,
@@ -937,10 +981,11 @@ export class CloudSyncEngine {
       }
 
       // Remove surplus chunks if re-upload is smaller
-      if (oldChunkCount > rowChunks.length) {
+      const staleIds = [...existingChunkIds].filter((id) => !keepChunkIds.has(id));
+      for (let start = 0; start < staleIds.length; start += 20) {
         const batch = writeBatch(db);
-        for (let i = rowChunks.length; i < oldChunkCount; i++) {
-          batch.delete(doc(db, 'workspaces', WORKSPACE_ID, 'uploads', uploadId, 'chunks', `c_${i}`));
+        for (const oldId of staleIds.slice(start, start + 20)) {
+          batch.delete(doc(db, 'workspaces', WORKSPACE_ID, 'uploads', uploadId, 'chunks', oldId));
         }
         await batch.commit();
       }

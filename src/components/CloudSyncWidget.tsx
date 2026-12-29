@@ -43,6 +43,7 @@ function formatTime(ts: number | null): string {
 
 export function CloudSyncWidget({ onReloadIframe }: CloudSyncWidgetProps) {
   const [open, setOpen] = useState(false);
+  const [dismissedStartup, setDismissedStartup] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -217,18 +218,41 @@ export function CloudSyncWidget({ onReloadIframe }: CloudSyncWidgetProps) {
     e.preventDefault();
     if (!user || !isAdmin) return;
     setMemberError('');
+    const list = newEmail
+      .split(/[\s,;]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const unique = [...new Set(list)];
+    if (unique.length === 0) {
+      setMemberError('Vui lòng nhập ít nhất 1 email Google.');
+      return;
+    }
     try {
-      await upsertWorkspaceMember(user, {
-        email: newEmail,
-        role: 'member',
-        regionCode: newRegion,
-        displayLabel: newLabel,
-        active: true,
-      });
-      setNewEmail('');
-      setNewLabel('');
-      setNewRegion('');
-      await loadMembers();
+      let added = 0;
+      const failed: string[] = [];
+      for (const em of unique) {
+        try {
+          await upsertWorkspaceMember(user, {
+            email: em,
+            role: 'member',
+            regionCode: unique.length === 1 ? newRegion : '',
+            displayLabel: unique.length === 1 ? newLabel : '',
+            active: true,
+          });
+          added++;
+        } catch {
+          failed.push(em);
+        }
+      }
+      if (added > 0) {
+        setNewEmail('');
+        setNewLabel('');
+        setNewRegion('');
+        await loadMembers();
+      }
+      if (failed.length > 0) {
+        setMemberError(`Email chưa hợp lệ hoặc lỗi: ${failed.join(', ')}`);
+      }
     } catch (err) {
       setMemberError(err instanceof Error ? err.message : 'Không thêm được email.');
     }
@@ -292,7 +316,54 @@ export function CloudSyncWidget({ onReloadIframe }: CloudSyncWidgetProps) {
 
   return (
     <>
-      {hasUnsyncedLocalWrite && !user && !open && (
+      {authReady && !user && !dismissedStartup && !open && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Kết nối đồng bộ đám mây"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#e0b255] bg-[#063b27] p-6 text-[#f4f1e6] shadow-2xl">
+            <div className="mb-3 flex items-center gap-2.5">
+              <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#e0b255]/20 text-[#e0b255]">
+                <Cloud className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-[#f0d69a]">Kết nối lưu trữ chung nhiều máy</h2>
+                <p className="text-xs text-[#b7cfc3]">Tự động lưu trên hệ thống đám mây vĩnh viễn</p>
+              </div>
+            </div>
+            <p className="mb-4 text-xs leading-relaxed text-[#d6e4dd]">
+              Đăng nhập Google <b>1 lần</b> trên thiết bị này để mọi tài khoản khu vực, kế hoạch PSM+, File 71, File 70
+              và Báo cáo đều được <b>tự động lưu chung</b> — mở trên bất kỳ máy tính hay điện thoại nào cũng thấy đúng
+              cùng một dữ liệu.
+            </p>
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={handleSignIn}
+              className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#e0b255] px-4 py-3 text-sm font-bold text-[#08301f] transition hover:brightness-105 disabled:opacity-60"
+            >
+              {busyAction ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+              <span>Đăng nhập Google để đồng bộ</span>
+            </button>
+            {statusMsg && (
+              <p className="mt-3 rounded-lg border border-rose-400/50 bg-rose-950/60 px-3 py-2 text-xs text-rose-100">
+                {statusMsg}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => setDismissedStartup(true)}
+              className="mt-3 w-full cursor-pointer py-1.5 text-center text-[11px] text-[#b7cfc3] underline-offset-2 hover:text-[#f0d69a] hover:underline"
+            >
+              Bỏ qua (chỉ lưu tạm trên máy này, máy khác sẽ không thấy)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {hasUnsyncedLocalWrite && !user && !open && dismissedStartup && (
         <div className="fixed right-4 bottom-16 z-40 flex max-w-xs items-center gap-2 rounded-lg border border-amber-400 bg-[#3a2605]/95 px-3 py-2 text-xs text-amber-100 shadow-xl backdrop-blur-sm">
           <span>Dữ liệu vừa nhập mới lưu trên máy này.</span>
           <button
@@ -306,7 +377,7 @@ export function CloudSyncWidget({ onReloadIframe }: CloudSyncWidgetProps) {
       )}
 
       {hasRemotePendingRefresh && !open && (
-        <div className="fixed right-4 bottom-16 z-40 flex items-center gap-2 rounded-lg border border-[#e0b255] bg-[#063b27]/95 px-3 py-2 text-xs text-[#f4f1e6] shadow-xl backdrop-blur-sm">
+        <div className="fixed top-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-[#e0b255] bg-[#063b27]/95 px-4 py-2 text-xs text-[#f4f1e6] shadow-2xl backdrop-blur-sm">
           <span>Có dữ liệu mới từ thiết bị khác</span>
           <button
             type="button"
@@ -314,9 +385,9 @@ export function CloudSyncWidget({ onReloadIframe }: CloudSyncWidgetProps) {
               setHasRemotePendingRefresh(false);
               onReloadIframe();
             }}
-            className="cursor-pointer rounded bg-[#e0b255] px-2 py-1 font-bold text-[#08301f] hover:brightness-105"
+            className="cursor-pointer rounded-full bg-[#e0b255] px-3 py-1 font-bold text-[#08301f] hover:brightness-105"
           >
-            Làm mới
+            Làm mới ngay
           </button>
         </div>
       )}
@@ -492,25 +563,26 @@ export function CloudSyncWidget({ onReloadIframe }: CloudSyncWidgetProps) {
                       <span>Danh sách email PSM+ được đồng bộ</span>
                     </div>
                     <p className="text-[11px] text-[#b7cfc3]">
-                      Admin tổng (<b>{BOOTSTRAP_ADMIN_EMAIL}</b>) luôn có toàn quyền. Thêm email Google của PSM+ để họ
-                      cập nhật và đồng bộ dữ liệu từ máy khác.
+                      Máy chủ trung tâm: <b>{BOOTSTRAP_ADMIN_EMAIL}</b>. Thêm 1 hoặc nhiều email Google của PSM+ (cách
+                      nhau dấu phẩy hoặc xuống dòng) — khi họ đăng nhập Google trên máy bất kỳ, mọi dữ liệu sẽ tự lưu
+                      thẳng về kho chung này.
                     </p>
 
                     <form onSubmit={handleAddMember} className="space-y-2">
-                      <input
-                        type="email"
+                      <textarea
+                        rows={2}
                         required
                         value={newEmail}
                         onChange={(e) => setNewEmail(e.target.value)}
-                        placeholder="Email Google của PSM+ (vd: psm@gmail.com)"
-                        className="w-full rounded-md border border-[#e0b255]/50 bg-white px-2.5 py-1.5 text-xs text-[#122] outline-none focus:border-[#e0b255]"
+                        placeholder="Dán 1 hoặc nhiều email Google PSM+&#10;vd: psm1@gmail.com, psm2@gmail.com"
+                        className="w-full resize-none rounded-md border border-[#e0b255]/50 bg-white px-2.5 py-1.5 text-xs text-[#122] outline-none focus:border-[#e0b255]"
                       />
                       <div className="grid grid-cols-2 gap-2">
                         <input
                           type="text"
                           value={newLabel}
                           onChange={(e) => setNewLabel(e.target.value)}
-                          placeholder="Họ tên (tùy chọn)"
+                          placeholder="Họ tên (khi thêm 1 người)"
                           className="rounded-md border border-[#e0b255]/50 bg-white px-2.5 py-1.5 text-xs text-[#122] outline-none focus:border-[#e0b255]"
                         />
                         <input
