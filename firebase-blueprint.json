@@ -1,0 +1,319 @@
+{
+  "entities": {
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Root workspace document anchoring Thai Son Group cross-device synced state and access control.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name of the workspace."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the workspace owner."
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Lowercase verified email of the workspace owner."
+        },
+        "syncVersion": {
+          "type": "number",
+          "description": "Monotonic sync counter updated when full pushes occur."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when workspace was initialized."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest workspace update."
+        }
+      },
+      "required": ["name", "ownerUid", "ownerEmail", "syncVersion", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Authorized Google account allowed to sync data within a workspace.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent workspace identifier."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Lowercase Google account email."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "member"],
+          "description": "Workspace access role."
+        },
+        "regionCode": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional PSM+ region code assigned to the member."
+        },
+        "displayLabel": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional friendly label for the member."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the member currently has access."
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of admin who added this member."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of admin who last updated this member."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["workspaceId", "email", "role", "regionCode", "displayLabel", "active", "createdByUid", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "KvEntry": {
+      "title": "KvEntry",
+      "description": "Synced localStorage entry (ts.accs, ts.mgr, ts.adm, ts.r.<CODE>.*, ts.log, ts.agg).",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent workspace identifier."
+        },
+        "key": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^ts\\.[a-zA-Z0-9_.\\-]+$",
+          "description": "Original localStorage key name."
+        },
+        "value": {
+          "type": "string",
+          "maxLength": 700000,
+          "description": "Raw localStorage string value when stored inline."
+        },
+        "chunkCount": {
+          "type": "number",
+          "description": "0 if stored inline in value, or count of chunk documents."
+        },
+        "contentHash": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "SHA-256 hex digest of full value to avoid echo writes."
+        },
+        "regionScope": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Region code scope or ALL."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of user who last saved this entry."
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Email of user who last saved this entry."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["workspaceId", "key", "value", "chunkCount", "contentHash", "regionScope", "updatedByUid", "updatedByEmail", "createdAt", "updatedAt"]
+    },
+    "KvChunk": {
+      "title": "KvChunk",
+      "description": "Chunk slice for oversized localStorage values.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "index": {
+          "type": "number"
+        },
+        "data": {
+          "type": "string",
+          "maxLength": 650000
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["workspaceId", "index", "data", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "UploadRecord": {
+      "title": "UploadRecord",
+      "description": "Metadata for an uploaded Excel dataset stored in IndexedDB tsdb/s (type|area).",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "idbKey": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Original IndexedDB key in format type|area."
+        },
+        "type": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Report type code (f71, f70, bt, pv, tt)."
+        },
+        "area": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Region/area code."
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Report date extracted from Excel."
+        },
+        "file": {
+          "type": "string",
+          "maxLength": 255,
+          "description": "Original uploaded Excel filename."
+        },
+        "headers": {
+          "type": "array",
+          "description": "Column headers from the Excel sheet (max 150 strings)."
+        },
+        "rowCount": {
+          "type": "number",
+          "description": "Total number of rows stored across chunks."
+        },
+        "chunkCount": {
+          "type": "number",
+          "description": "Number of row chunk documents."
+        },
+        "contentHash": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Content hash for change detection."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["workspaceId", "idbKey", "type", "area", "date", "file", "headers", "rowCount", "chunkCount", "contentHash", "updatedByUid", "updatedByEmail", "createdAt", "updatedAt"]
+    },
+    "UploadChunk": {
+      "title": "UploadChunk",
+      "description": "Native Firestore list of row maps for a slice of an uploaded Excel dataset.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "index": {
+          "type": "number"
+        },
+        "items": {
+          "type": "array",
+          "description": "Slice of row objects (max 120 rows per chunk)."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["workspaceId", "index", "items", "updatedByUid", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Root workspace document anchoring synced state and RBAC."
+    },
+    "/workspaces/{workspaceId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Allowlisted Google accounts permitted to sync this workspace."
+    },
+    "/workspaces/{workspaceId}/kv_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/KvEntry" },
+      "description": "Synced localStorage entries for accounts, profiles, business plans, and logs."
+    },
+    "/workspaces/{workspaceId}/kv_entries/{entryId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/KvChunk" },
+      "description": "Overflow string chunks for oversized localStorage entries."
+    },
+    "/workspaces/{workspaceId}/uploads/{uploadId}": {
+      "schema": { "$ref": "#/entities/UploadRecord" },
+      "description": "Metadata for uploaded File 71, File 70, and point-in-time reports."
+    },
+    "/workspaces/{workspaceId}/uploads/{uploadId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/UploadChunk" },
+      "description": "Row chunks for uploaded Excel reports stored as native Firestore lists of maps."
+    }
+  }
+}

@@ -4,7 +4,9 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { CloudSyncWidget } from './components/CloudSyncWidget';
 import { attachAntiInspect, attachNestedIframeGuards } from './lib/antiInspect';
+import { cloudSync } from './lib/cloudSync';
 
 const SOURCE_HTML_URL = '/assets/aistudio/Thai_Son_Group_Business_Plan_2027_d9d5b9c4.html';
 
@@ -14,6 +16,7 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const lastWarnAtRef = useRef<number>(0);
 
+  const [iframeKey, setIframeKey] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [shieldToast, setShieldToast] = useState(false);
@@ -32,10 +35,16 @@ export default function App() {
     }, 2200);
   }, []);
 
+  const handleReloadIframe = useCallback(() => {
+    setLoaded(false);
+    setIframeKey((k) => k + 1);
+  }, []);
+
   useEffect(() => {
     const detachOuter = attachAntiInspect(window, triggerShieldToast);
     return () => {
       detachOuter();
+      cloudSync.detachHooks();
       if (frameCleanupRef.current) {
         frameCleanupRef.current();
         frameCleanupRef.current = null;
@@ -61,9 +70,13 @@ export default function App() {
         (win as Window & { alert: (msg?: unknown) => void }).alert = (msg?: unknown) => {
           setNotice(String(msg ?? ''));
         };
+        // Transparently sync localStorage (ts.*) and IndexedDB (tsdb/s) without modifying the HTML file
+        cloudSync.attachIframeHooks(win);
+
         const detachFrame = attachAntiInspect(win, triggerShieldToast);
         const detachNested = doc ? attachNestedIframeGuards(doc, triggerShieldToast) : () => {};
         frameCleanupRef.current = () => {
+          cloudSync.detachHooks();
           detachFrame();
           detachNested();
         };
@@ -87,6 +100,7 @@ export default function App() {
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#04301f] select-none">
       <iframe
+        key={iframeKey}
         ref={iframeRef}
         src={SOURCE_HTML_URL}
         title="Thái Sơn Group – PSM+ Business Plan 2027"
@@ -108,6 +122,8 @@ export default function App() {
           </p>
         </div>
       )}
+
+      <CloudSyncWidget onReloadIframe={handleReloadIframe} />
 
       {shieldToast && (
         <div
